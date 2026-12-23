@@ -356,18 +356,28 @@ body { margin: 0; }
 .plan-picks .chip { padding: 0 2px; }
 .plan-card { background: var(--card); border-radius: 16px; overflow: hidden; }
 .plan-card h2 { margin: 0; font-size: 20px; font-weight: 700; color: var(--navy); }
-.plan-head { padding: 14px 16px 12px; }
-.plan-head div { margin-top: 2px; font-size: 13px; color: var(--muted); }
+.plan-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 12px; background: #DCEAF3; }
+.plan-head .b { flex: 1; min-width: 0; }
+.plan-head .reps { margin-top: 2px; font-size: 13px; color: #3F5566; }
 .plan-row { display: flex; align-items: center; gap: 8px; padding: 7px 0; }
 .plan-row .b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .plan-row .n { font-size: 16px; }
 .plan-row .m { font-size: 13px; color: var(--muted); }
-.plan-row.main { padding: 12px 16px; border-top: 1px solid var(--line); background: #EAF3F8; }
-.plan-row.main .n { font-size: 17px; font-weight: 700; color: var(--navy); }
-.plan-row.main .m { margin-top: 1px; font-size: 14px; color: #3F5566; }
+.plan-row .n.bold { font-size: 17px; font-weight: 700; }
+.plan-row.main { padding: 12px 16px; border-top: 1px solid var(--line); }
 .plan-alts { padding: 6px 16px 8px; }
 .plan-add { flex: none; width: 44px; height: 44px; margin: -4px -14px -4px 0; padding: 0; border: 0; background: none; color: var(--accent-ink); display: grid; place-items: center; }
 .plan-add:disabled { opacity: 0.45; }
+.plan-add.mid { margin-right: -8px; }
+.plan-add.x { color: var(--muted); }
+.plan-add.bold-btn span { width: 28px; height: 28px; border-radius: 8px; font-size: 17px; font-weight: 700; display: grid; place-items: center; }
+.plan-add.bold-btn[aria-pressed="true"] span { background: #DCEAF3; }
+.plan-gap { flex: none; width: 44px; margin-right: -14px; }
+.plan-own { border-top: 1px solid var(--line); }
+.plan-form { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.plan-form .actions { display: flex; justify-content: flex-end; gap: 6px; }
+.plan-form .actions button { min-height: 44px; border: 0; border-radius: 10px; background: var(--accent-ink); color: #FFFFFF; font-size: 15px; font-weight: 600; padding: 0 18px; }
+.plan-form .actions button.quiet { background: none; color: var(--accent-ink); font-weight: 500; padding: 0 10px; }
 .plan-err { margin: 2px 0 0; font-size: 13px; color: var(--danger); }
 .plan-weeks { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
 .plan-weeks .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; font-size: 15px; line-height: 1.4; }
@@ -452,7 +462,8 @@ body { margin: 0; }
     libEditError: '',
     libConfirmDelete: null,
 
-    // Gym plan (the "gym_plans" table): one optional, read-only plan per person.
+    // Gym plan (the "gym_plans" table): one optional plan per person. The plan itself is
+    // read-only here; the person's own changes to it are kept separately in "edits".
     plan: null,
     planReady: false,
     planLoadError: false,
@@ -462,6 +473,11 @@ body { margin: 0; }
     planAdded: {},         // name key -> id of exercises added since the plan was opened (shown as a tick)
     planBusy: {},          // name key -> true while it is being added
     planError: null,       // { key, text } when adding failed
+    planEdits: { own: {}, bold: {} },   // own: card id -> names typed in; bold: card id|name -> true/false where changed
+    planSaveError: false,
+    planForm: '',          // id of the card whose "add an exercise" form is open
+    planDraft: '',
+    planFormError: '',
     pickerFor: null,       // id of the workout exercise whose search box is open
     pickerQuery: '',
     pickerError: ''
@@ -673,9 +689,85 @@ body { margin: 0; }
   // Stored privately in the database, one row per person. Someone without a plan
   // doesn't see the Gym plan button: their Exercises tab opens on their list.
 
+  var editsVersion = 0, editsSaved = 0, editsSaving = false;
+
+  function cleanEdits(e) {
+    var out = { own: {}, bold: {} };
+    var own = e && e.own, bold = e && e.bold;
+    if (own && typeof own === 'object') Object.keys(own).forEach(function (id) {
+      if (Array.isArray(own[id])) out.own[id] = own[id].filter(function (n) { return typeof n === 'string' && n; });
+    });
+    if (bold && typeof bold === 'object') Object.keys(bold).forEach(function (k) {
+      if (typeof bold[k] === 'boolean') out.bold[k] = bold[k];
+    });
+    return out;
+  }
+  // Saves the person's changes to the plan. One save runs at a time, and always sends the latest.
+  function saveEdits() {
+    if (editsSaving || !sb || !state.session || editsSaved === editsVersion) return;
+    var who = state.session.user.id, version = editsVersion;
+    editsSaving = true;
+    function done(res) {
+      editsSaving = false;
+      if (!state.session || state.session.user.id !== who) return;
+      var failed = !!res.error;
+      if (!failed) editsSaved = version;
+      if (state.planSaveError !== failed) {
+        state.planSaveError = failed;
+        if (state.view === 'plan') render();
+      }
+      if (!failed) saveEdits();   // anything changed while this one was on its way
+    }
+    sb.from('gym_plans').update({ edits: JSON.parse(JSON.stringify(state.planEdits)) }).eq('user_id', who)
+      .then(done, function (e) { done({ error: e }); });
+  }
+  function editsChanged() { editsVersion++; saveEdits(); }
+
+  function cardId(c) { return c.title + '|' + c.day; }
+  function toggleBold(key, base) {
+    var bold = state.planEdits.bold, next = !(key in bold ? bold[key] : base);
+    if (next === base) delete bold[key]; else bold[key] = next;
+    render();
+    focusPlan('plan-bold', key);
+    editsChanged();
+  }
+  function addOwn() {
+    var id = state.planForm;
+    var card = state.plan && state.plan.cards.find(function (c) { return cardId(c) === id; });
+    if (!card) return;
+    var name = state.planDraft.trim().replace(/\s+/g, ' ');
+    var names = (state.planEdits.own[id] || []).slice();
+    card.mains.forEach(function (m) { [m].concat(m.alts || []).forEach(function (x) { names.push(x.name); }); });
+    var clash = names.find(function (n) { return nameKey(n) === nameKey(name); });
+    if (!name || clash) {
+      state.planFormError = !name ? 'Enter a name for the exercise.' : '“' + clash + '” is already in this group.';
+      render();
+      return focusPlan('plan-form', id);
+    }
+    state.planEdits.own[id] = (state.planEdits.own[id] || []).concat([name]);
+    state.planForm = state.planDraft = state.planFormError = '';
+    render();
+    focusPlan('plan-form', id);
+    editsChanged();
+  }
+  function removeOwn(id, name) {
+    var left = (state.planEdits.own[id] || []).filter(function (n) { return n !== name; });
+    if (left.length) state.planEdits.own[id] = left; else delete state.planEdits.own[id];
+    delete state.planEdits.bold[id + '|' + name];
+    render();
+    focusPlan('plan-form', id);
+    editsChanged();
+  }
+  // The page is redrawn after each tap, so put the focus back where it was.
+  function focusPlan(act, key) {
+    var el = (act === 'plan-form' && document.getElementById('plan-name')) ||
+      app.querySelector('[data-act="' + act + '"][data-key="' + CSS.escape(key) + '"]');
+    if (el) el.focus({ preventScroll: true });
+  }
+
   function loadPlan() {
     if (!sb || !state.session) return Promise.resolve();
-    var who = state.session.user.id;
+    var who = state.session.user.id, startedAt = editsSaved === editsVersion ? editsVersion : -1;   // -1: a save was still on its way
     function done(res) {
       if (!state.session || state.session.user.id !== who) return;
       if (res.error) state.planLoadError = !state.planReady || !state.plan;
@@ -683,12 +775,15 @@ body { margin: 0; }
         var p = res.data && res.data.plan;
         state.plan = p && Array.isArray(p.cards) && p.cards.length && Array.isArray(p.days) && p.days.length ? p : null;
         state.planLoadError = false;
+        // Keep changes made here that the database didn't have yet when it answered.
+        if (startedAt === editsVersion) state.planEdits = cleanEdits(res.data && res.data.edits);
+        else saveEdits();
       }
       state.planReady = true;
       if (!state.plan && state.view === 'plan') state.view = 'exercises';
       if (state.view === 'exercises' || state.view === 'plan') render();
     }
-    return sb.from('gym_plans').select('plan').maybeSingle().then(done, function (e) { done({ error: e }); });
+    return sb.from('gym_plans').select('plan,edits').maybeSingle().then(done, function (e) { done({ error: e }); });
   }
   // Today's training day, or the next one when today has none.
   function planDayFor(date) {
@@ -708,6 +803,10 @@ body { margin: 0; }
       c.mains.forEach(function (m) {
         [m].concat(m.alts || []).forEach(function (x) { if (!found && nameKey(x.name) === key) found = x; });
       });
+    });
+    // One the person typed in themselves has no type yet, so it starts as Weights.
+    Object.keys(state.planEdits.own).forEach(function (id) {
+      state.planEdits.own[id].forEach(function (n) { if (!found && nameKey(n) === key) found = { name: n, type: 'Weights' }; });
     });
     return found;
   }
@@ -730,8 +829,7 @@ body { margin: 0; }
       else if (!res.item) state.planError = { key: key, text: res.error };
       if (state.view !== 'plan') return;
       render();
-      var btn = app.querySelector('[data-act="plan-add"][data-key="' + CSS.escape(key) + '"]');
-      if (btn) btn.focus({ preventScroll: true });
+      if (!state.planForm) focusPlan('plan-add', key);
     });
   }
 
@@ -810,6 +908,7 @@ body { margin: 0; }
       }
       state.planAdded = {};
       state.planError = null;
+      state.planForm = state.planDraft = state.planFormError = '';
     }
     resetDetailFlags();
     render();
@@ -1166,6 +1265,7 @@ body { margin: 0; }
     return html;
   }
 
+  var ICON_ADD_ROUND = '<svg aria-hidden="true" width="24" height="24" viewBox="0 0 22 22" fill="none"><circle cx="11" cy="11" r="11" fill="currentColor"></circle><path d="M11 6v10M6 11h10" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"></path></svg>';
   var ICON_TICK = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8.5l4 4 8-9"></path></svg>';
   var ICON_LIST = '<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"></path></svg>';
   var ICON_PLAN = '<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"></rect><path d="M3.5 10h17M8 2.8v4M16 2.8v4M8 15.2l2.5 2.3 5-4.5"></path></svg>';
@@ -1200,16 +1300,29 @@ body { margin: 0; }
     var names = byDay ? plan.days.map(function (d) { return d.name; }) : planGroups();
     var current = byDay ? state.planDay : state.planGroup;
 
-    function row(x, main) {
-      var key = nameKey(x.name), added = !!state.planAdded[key] && !!findLib(x.name);
+    // kind: main | alt | own (typed in by the person)
+    function row(x, kind, id) {
+      var key = nameKey(x.name), inLib = !!findLib(x.name), added = !!state.planAdded[key] && inLib;
+      var name = esc(x.name), own = kind === 'own';
+      var bk = id + '|' + x.name, base = kind === 'main';
+      var bold = bk in state.planEdits.bold ? state.planEdits.bold[bk] : base;
+      var html = '<button class="plan-add mid bold-btn" data-act="plan-bold" data-key="' + esc(bk) + '" data-base="' + base + '" aria-pressed="' + bold + '" aria-label="Bold ' + name + '"><span aria-hidden="true">B</span></button>';
       // No + until the list has loaded: without it we can't tell what is missing.
-      var known = state.libReady && !state.libLoadError;
-      var btn = known && (added || !findLib(x.name))
-        ? '<button class="plan-add" data-act="plan-add" data-key="' + esc(key) + '"' + (state.planBusy[key] ? ' disabled' : '') +
-          ' aria-label="' + (added ? 'Undo adding ' + esc(x.name) : 'Add ' + esc(x.name) + ' to My exercises') + '">' + (added ? ICON_TICK : ICON_PLUS) + '</button>'
-        : '';
+      if (state.libReady && !state.libLoadError && (added || !inLib)) {
+        html += '<button class="plan-add' + (own ? ' mid' : '') + '" data-act="plan-add" data-key="' + esc(key) + '"' + (state.planBusy[key] ? ' disabled' : '') +
+          ' aria-label="' + (added ? 'Undo adding ' + name : 'Add ' + name + ' to My exercises') + '">' + (added ? ICON_TICK : ICON_PLUS) + '</button>';
+      } else if (!own) html += '<span class="plan-gap" aria-hidden="true"></span>';
+      if (own) html += '<button class="plan-add x" data-act="plan-remove" data-key="' + esc(id) + '" data-n="' + name + '" aria-label="Remove ' + name + ' from ' + esc(id.replace('|', ', ')) + '">' + ICON_X + '</button>';
       var err = state.planError && state.planError.key === key ? '<p class="plan-err" role="alert">' + esc(state.planError.text) + '</p>' : '';
-      return '<div class="plan-row' + (main ? ' main' : '') + '"><div class="b"><div class="n">' + esc(x.name) + '</div><div class="m">' + esc(x.muscle) + '</div>' + err + '</div>' + btn + '</div>';
+      return '<div class="plan-row' + (kind === 'main' ? ' main' : '') + '"><div class="b"><div class="n' + (bold ? ' bold' : '') + '">' + name + '</div>' +
+        '<div class="m">' + (own ? 'Added by you' : esc(x.muscle)) + '</div>' + err + '</div>' + html + '</div>';
+    }
+
+    function addForm(id) {
+      return '<form class="plan-form" id="plan-form" novalidate>' +
+        '<input class="text-in" id="plan-name" data-lib="plan-draft" value="' + esc(state.planDraft) + '" placeholder="Exercise name" maxlength="80" autocomplete="off" aria-label="New exercise for ' + esc(id.replace('|', ', ')) + '">' +
+        (state.planFormError ? '<p class="form-error small" role="alert">' + esc(state.planFormError) + '</p>' : '') +
+        '<div class="actions"><button type="button" class="quiet" data-act="plan-form" data-key="' + esc(id) + '">Cancel</button><button type="submit">Add</button></div></form>';
     }
 
     var html = subHeader('Gym plan') +
@@ -1219,6 +1332,10 @@ body { margin: 0; }
       '<div class="plan-picks' + (names.length > 3 ? ' many' : '') + '" role="group" aria-label="' + (byDay ? 'Day' : 'Muscle group') + '">' + names.map(function (n) {
         return '<button class="chip" data-act="plan-pick" data-n="' + esc(n) + '" aria-pressed="' + (n === current) + '">' + esc(n) + '</button>';
       }).join('') + '</div>';
+
+    if (state.planSaveError) {
+      html += '<p class="notice error" role="alert">Couldn’t save your last change. Check your connection, then <button class="link-btn" data-act="plan-save">try again</button>.</p>';
+    }
 
     var wk = plan.weeks;
     if (wk && (byDay ? wk.day : wk.group) === current) {
@@ -1230,9 +1347,14 @@ body { margin: 0; }
     html += plan.cards.filter(function (c) { return (byDay ? c.day : c.group) === current; }).map(function (c) {
       // Within one muscle group the cards are told apart by day, except where the group has its own parts (Legs: Quads, Glutes…).
       var title = byDay || c.title !== c.group ? c.title : c.day;
-      return '<section class="plan-card"><div class="plan-head"><h2>' + esc(title) + '</h2><div>' + esc(c.reps) + '</div></div>' + c.mains.map(function (m) {
-        return row(m, true) + '<div class="plan-alts">' + (m.alts || []).map(function (a) { return row(a, false); }).join('') + '</div>';
-      }).join('') + '</section>';
+      var id = cardId(c), own = state.planEdits.own[id] || [], open = state.planForm === id;
+      return '<section class="plan-card"><div class="plan-head"><div class="b"><h2>' + esc(title) + '</h2><div class="reps">' + esc(c.reps) + '</div></div>' +
+        '<button class="plan-add" data-act="plan-form" data-key="' + esc(id) + '" aria-expanded="' + open + '" aria-label="Add an exercise to ' + esc(id.replace('|', ', ')) + '">' + ICON_ADD_ROUND + '</button></div>' +
+        (open ? addForm(id) : '') +
+        c.mains.map(function (m) {
+          return row(m, 'main', id) + '<div class="plan-alts">' + (m.alts || []).map(function (a) { return row(a, 'alt', id); }).join('') + '</div>';
+        }).join('') +
+        (own.length ? '<div class="plan-alts plan-own">' + own.map(function (n) { return row({ name: n }, 'own', id); }).join('') + '</div>' : '') + '</section>';
     }).join('');
     return html;
   }
@@ -1324,6 +1446,7 @@ body { margin: 0; }
       });
       return;
     }
+    if (ev.target.id === 'plan-form') { ev.preventDefault(); return addOwn(); }
     if (ev.target.id !== 'login-form') return;
     ev.preventDefault();
     var email = document.getElementById('login-email').value.trim();
@@ -1376,9 +1499,18 @@ body { margin: 0; }
 
     // Gym plan
     if (act === 'plan-reload') { state.planLoadError = false; state.planReady = false; render(); loadLibrary(); return loadPlan(); }
-    if (act === 'plan-view') { state.planView = t.dataset.v; return render(); }
-    if (act === 'plan-pick') { state[state.planView === 'day' ? 'planDay' : 'planGroup'] = t.dataset.n; return render(); }
+    if (act === 'plan-view') { state.planView = t.dataset.v; state.planForm = ''; return render(); }
+    if (act === 'plan-pick') { state.planForm = ''; state[state.planView === 'day' ? 'planDay' : 'planGroup'] = t.dataset.n; return render(); }
     if (act === 'plan-add') return togglePlanItem(t.dataset.key);
+    if (act === 'plan-bold') return toggleBold(t.dataset.key, t.dataset.base === 'true');
+    if (act === 'plan-remove') return removeOwn(t.dataset.key, t.dataset.n);
+    if (act === 'plan-save') return saveEdits();
+    if (act === 'plan-form') {
+      state.planForm = state.planForm === t.dataset.key ? '' : t.dataset.key;
+      state.planDraft = state.planFormError = '';
+      render();
+      return focusPlan('plan-form', t.dataset.key);
+    }
 
     if (!w) return;
 
@@ -1449,6 +1581,7 @@ body { margin: 0; }
     var t = ev.target, f = t.dataset && t.dataset.f, w = state.editing;
     var lib = t.dataset && t.dataset.lib;
     if (lib === 'draft-name') { state.libDraft.name = t.value; return; }
+    if (lib === 'plan-draft') { state.planDraft = t.value; return; }
     if (lib === 'edit-name') { if (state.libEdit) state.libEdit.name = t.value; return; }
     if (lib === 'search') {
       // Only the results list is redrawn, so the keyboard stays open while typing.
@@ -1518,6 +1651,10 @@ body { margin: 0; }
         state.planLoadError = false;
         state.planAdded = {};
         state.planBusy = {};
+        state.planEdits = { own: {}, bold: {} };
+        state.planSaveError = false;
+        editsVersion = editsSaved = 0;
+        editsSaving = false;
         resetDetailFlags();
         state.view = 'dashboard';
         render();

@@ -9,6 +9,7 @@ Files
 - manifest.webmanifest, *.png   home-screen name and icon
 
 Data lives in your Supabase project (tables: public.workouts,
-public.exercises and public.gym_plans). A gym plan is read-only in the app and is
-shown only to the person whose row it is.
+public.exercises and public.gym_plans). A gym plan is shown
+only to the person whose row it is. The plan itself is read-only in the app; exercises
+typed into it and bold on/off are saved in the "edits" column.
 Sign in with the user you created under Authentication > Users.
