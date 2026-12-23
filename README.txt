@@ -8,5 +8,7 @@ Files
 - supabase.js         Supabase client library (591.supabase.js is part of it)
 - manifest.webmanifest, *.png   home-screen name and icon
 
-Data lives in your Supabase project (table: public.workouts).
+Data lives in your Supabase project (tables: public.workouts,
+public.exercises and public.gym_plans). A gym plan is read-only in the app and is
+shown only to the person whose row it is.
 Sign in with the user you created under Authentication > Users.

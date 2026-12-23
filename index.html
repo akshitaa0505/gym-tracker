@@ -340,6 +340,39 @@ body { margin: 0; }
 .lib-row .n { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 16px; }
 .lib-edit { display: flex; flex-direction: column; gap: 8px; padding: 10px 16px 12px; border-top: 1px solid var(--line); }
 .lib-edit .actions { display: flex; justify-content: flex-end; gap: 6px; }
+
+/* Exercises tab: the two buttons, and the gym plan page. */
+.sub-back { align-self: flex-start; }
+.sub-title { margin-top: -10px; }
+.home-btn { width: 100%; min-height: 104px; display: flex; align-items: center; gap: 14px; padding: 20px 16px; border: 0; border-radius: 16px; background: var(--card); text-align: left; }
+.home-btn .ico { flex: none; width: 48px; height: 48px; border-radius: 12px; background: var(--accent); color: #FFFFFF; display: grid; place-items: center; }
+.home-btn .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.home-btn b { font-size: 20px; font-weight: 700; color: var(--navy); }
+.home-btn .txt span { font-size: 15px; color: var(--muted); }
+.home-btn .chev { flex: none; color: var(--accent-ink); display: flex; }
+.seg.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.plan-picks { display: grid; gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.plan-picks.many { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.plan-picks .chip { padding: 0 2px; }
+.plan-card { background: var(--card); border-radius: 16px; overflow: hidden; }
+.plan-card h2 { margin: 0; font-size: 20px; font-weight: 700; color: var(--navy); }
+.plan-head { padding: 14px 16px 12px; }
+.plan-head div { margin-top: 2px; font-size: 13px; color: var(--muted); }
+.plan-row { display: flex; align-items: center; gap: 8px; padding: 7px 0; }
+.plan-row .b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.plan-row .n { font-size: 16px; }
+.plan-row .m { font-size: 13px; color: var(--muted); }
+.plan-row.main { padding: 12px 16px; border-top: 1px solid var(--line); background: #EAF3F8; }
+.plan-row.main .n { font-size: 17px; font-weight: 700; color: var(--navy); }
+.plan-row.main .m { margin-top: 1px; font-size: 14px; color: #3F5566; }
+.plan-alts { padding: 6px 16px 8px; }
+.plan-add { flex: none; width: 44px; height: 44px; margin: -4px -14px -4px 0; padding: 0; border: 0; background: none; color: var(--accent-ink); display: grid; place-items: center; }
+.plan-add:disabled { opacity: 0.45; }
+.plan-err { margin: 2px 0 0; font-size: 13px; color: var(--danger); }
+.plan-weeks { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+.plan-weeks .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; font-size: 15px; line-height: 1.4; }
+.plan-weeks .wk { font-weight: 600; color: var(--accent-ink); }
+.plan-weeks .skip { margin-top: 4px; font-size: 13px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -400,7 +433,7 @@ body { margin: 0; }
     ready: false,          // workouts have loaded at least once
     loadError: false,
     workouts: [],          // newest first
-    view: 'dashboard',     // dashboard | workouts | detail | exercises
+    view: 'dashboard',     // dashboard | workouts | detail | exercises | library | plan
     editing: null,         // working copy of the workout open in detail
     dirty: false,
     saveState: 'saved',    // saved | saving | error
@@ -418,6 +451,17 @@ body { margin: 0; }
     libEdit: null,         // { id, name, type } while a row is being edited
     libEditError: '',
     libConfirmDelete: null,
+
+    // Gym plan (the "gym_plans" table): one optional, read-only plan per person.
+    plan: null,
+    planReady: false,
+    planLoadError: false,
+    planView: 'day',       // day | muscle
+    planDay: '',
+    planGroup: '',
+    planAdded: {},         // name key -> id of exercises added since the plan was opened (shown as a tick)
+    planBusy: {},          // name key -> true while it is being added
+    planError: null,       // { key, text } when adding failed
     pickerFor: null,       // id of the workout exercise whose search box is open
     pickerQuery: '',
     pickerError: ''
@@ -625,6 +669,72 @@ body { margin: 0; }
     });
   }
 
+  // ---------- gym plan ----------
+  // Stored privately in the database, one row per person. Someone without a plan
+  // doesn't see the Gym plan button: their Exercises tab opens on their list.
+
+  function loadPlan() {
+    if (!sb || !state.session) return Promise.resolve();
+    var who = state.session.user.id;
+    function done(res) {
+      if (!state.session || state.session.user.id !== who) return;
+      if (res.error) state.planLoadError = !state.planReady || !state.plan;
+      else {
+        var p = res.data && res.data.plan;
+        state.plan = p && Array.isArray(p.cards) && p.cards.length && Array.isArray(p.days) && p.days.length ? p : null;
+        state.planLoadError = false;
+      }
+      state.planReady = true;
+      if (!state.plan && state.view === 'plan') state.view = 'exercises';
+      if (state.view === 'exercises' || state.view === 'plan') render();
+    }
+    return sb.from('gym_plans').select('plan').maybeSingle().then(done, function (e) { done({ error: e }); });
+  }
+  // Today's training day, or the next one when today has none.
+  function planDayFor(date) {
+    for (var n = 0; n < 7; n++) {
+      var wd = addDays(date, n).getDay();
+      var hit = state.plan.days.find(function (d) { return (d.weekdays || []).indexOf(wd) !== -1; });
+      if (hit) return hit.name;
+    }
+    return state.plan.days[0].name;
+  }
+  function planGroups() {
+    return state.plan.cards.map(function (c) { return c.group; }).filter(function (g, i, all) { return all.indexOf(g) === i; });
+  }
+  function planItem(key) {
+    var found = null;
+    state.plan.cards.forEach(function (c) {
+      c.mains.forEach(function (m) {
+        [m].concat(m.alts || []).forEach(function (x) { if (!found && nameKey(x.name) === key) found = x; });
+      });
+    });
+    return found;
+  }
+  // The + adds the exercise to the person's list; tapping the tick takes it off again.
+  function togglePlanItem(key) {
+    if (!state.plan || state.planBusy[key]) return;
+    state.planError = null;
+    var addedId = state.planAdded[key];
+    if (addedId) {
+      delete state.planAdded[key];
+      return deleteLibrary(addedId);
+    }
+    var x = planItem(key);
+    if (!x) return;
+    state.planBusy[key] = true;
+    render();
+    addLibrary(x.name, TYPES.indexOf(x.type) !== -1 ? x.type : 'Weights').then(function (res) {
+      delete state.planBusy[key];
+      if (res.item && !res.error) state.planAdded[key] = res.item.id;
+      else if (!res.item) state.planError = { key: key, text: res.error };
+      if (state.view !== 'plan') return;
+      render();
+      var btn = app.querySelector('[data-act="plan-add"][data-key="' + CSS.escape(key) + '"]');
+      if (btn) btn.focus({ preventScroll: true });
+    });
+  }
+
   // ---------- saving ----------
 
   function setSaveState(s) {
@@ -691,6 +801,16 @@ body { margin: 0; }
   function go(view) {
     if (state.view === 'detail') { flush(); mergeEditing(); state.editing = null; }
     state.view = view;
+    if (view === 'plan') {
+      if (!state.plan) state.view = 'exercises';
+      else {
+        state.planView = 'day';
+        state.planDay = planDayFor(new Date());
+        state.planGroup = planGroups()[0];
+      }
+      state.planAdded = {};
+      state.planError = null;
+    }
     resetDetailFlags();
     render();
     toTop();
@@ -1046,6 +1166,9 @@ body { margin: 0; }
     return html;
   }
 
+  var ICON_TICK = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8.5l4 4 8-9"></path></svg>';
+  var ICON_LIST = '<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"></path></svg>';
+  var ICON_PLAN = '<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"></rect><path d="M3.5 10h17M8 2.8v4M16 2.8v4M8 15.2l2.5 2.3 5-4.5"></path></svg>';
   var ICON_EDIT = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2.5l2.5 2.5L6 12.5H3.5V10z"></path></svg>';
 
   function typeButtons(act, current) {
@@ -1054,9 +1177,72 @@ body { margin: 0; }
     }).join('') + '</div>';
   }
 
-  // The Exercises tab: the list behind each workout's exercise dropdown.
+  function subHeader(title) {
+    return '<button class="back sub-back" data-act="tab" data-view="exercises">' + ICON_LEFT + 'Exercises</button>' +
+      '<h1 class="sub-title">' + title + '</h1>';
+  }
+
+  // The Exercises tab: two buttons for someone with a gym plan, otherwise straight to the list.
   function exercisesView() {
-    var html = '<header class="top"><h1>Exercises</h1></header>';
+    var top = '<header class="top"><h1>Exercises</h1></header>';
+    if (!state.planReady) return top + '<p class="notice muted">Loading your exercises…</p>';
+    if (!state.plan) return libraryView(top);
+    function button(view, icon, title, sub) {
+      return '<button class="home-btn" data-act="tab" data-view="' + view + '"><span class="ico">' + icon + '</span>' +
+        '<span class="txt"><b>' + title + '</b><span>' + sub + '</span></span><span class="chev">' + ICON_RIGHT + '</span></button>';
+    }
+    return top + button('library', ICON_LIST, 'My exercises', 'Add, rename or remove the exercises you log') +
+      button('plan', ICON_PLAN, 'Gym plan', 'Main exercises and alternates');
+  }
+
+  function planView() {
+    var plan = state.plan, byDay = state.planView === 'day';
+    var names = byDay ? plan.days.map(function (d) { return d.name; }) : planGroups();
+    var current = byDay ? state.planDay : state.planGroup;
+
+    function row(x, main) {
+      var key = nameKey(x.name), added = !!state.planAdded[key] && !!findLib(x.name);
+      // No + until the list has loaded: without it we can't tell what is missing.
+      var known = state.libReady && !state.libLoadError;
+      var btn = known && (added || !findLib(x.name))
+        ? '<button class="plan-add" data-act="plan-add" data-key="' + esc(key) + '"' + (state.planBusy[key] ? ' disabled' : '') +
+          ' aria-label="' + (added ? 'Undo adding ' + esc(x.name) : 'Add ' + esc(x.name) + ' to My exercises') + '">' + (added ? ICON_TICK : ICON_PLUS) + '</button>'
+        : '';
+      var err = state.planError && state.planError.key === key ? '<p class="plan-err" role="alert">' + esc(state.planError.text) + '</p>' : '';
+      return '<div class="plan-row' + (main ? ' main' : '') + '"><div class="b"><div class="n">' + esc(x.name) + '</div><div class="m">' + esc(x.muscle) + '</div>' + err + '</div>' + btn + '</div>';
+    }
+
+    var html = subHeader('Gym plan') +
+      '<div class="seg two" role="group" aria-label="Group the plan">' +
+      '<button data-act="plan-view" data-v="day" aria-pressed="' + byDay + '">By day</button>' +
+      '<button data-act="plan-view" data-v="muscle" aria-pressed="' + !byDay + '">By muscle</button></div>' +
+      '<div class="plan-picks' + (names.length > 3 ? ' many' : '') + '" role="group" aria-label="' + (byDay ? 'Day' : 'Muscle group') + '">' + names.map(function (n) {
+        return '<button class="chip" data-act="plan-pick" data-n="' + esc(n) + '" aria-pressed="' + (n === current) + '">' + esc(n) + '</button>';
+      }).join('') + '</div>';
+
+    var wk = plan.weeks;
+    if (wk && (byDay ? wk.day : wk.group) === current) {
+      html += '<section class="plan-card plan-weeks"><h2>' + esc(wk.title) + '</h2><div class="cols">' + wk.items.map(function (x) {
+        return '<div><div class="wk">' + esc(x.name) + '</div>' + x.lifts.map(esc).join('<br>') + '<div class="skip">' + esc(x.skip) + '</div></div>';
+      }).join('') + '</div></section>';
+    }
+
+    html += plan.cards.filter(function (c) { return (byDay ? c.day : c.group) === current; }).map(function (c) {
+      // Within one muscle group the cards are told apart by day, except where the group has its own parts (Legs: Quads, Glutes…).
+      var title = byDay || c.title !== c.group ? c.title : c.day;
+      return '<section class="plan-card"><div class="plan-head"><h2>' + esc(title) + '</h2><div>' + esc(c.reps) + '</div></div>' + c.mains.map(function (m) {
+        return row(m, true) + '<div class="plan-alts">' + (m.alts || []).map(function (a) { return row(a, false); }).join('') + '</div>';
+      }).join('') + '</section>';
+    }).join('');
+    return html;
+  }
+
+  // The list behind each workout's exercise dropdown.
+  function libraryView(header) {
+    var html = header;
+    if (state.planLoadError) {
+      html += '<p class="notice error">Couldn’t load everything on this page. Check your connection, then <button class="link-btn" data-act="plan-reload">try again</button>.</p>';
+    }
     if (state.libLoadError) {
       html += '<p class="notice error">Couldn’t load your exercise list. Check your connection, then <button class="link-btn" data-act="lib-reload">try again</button>.</p>';
     } else if (!state.libReady) {
@@ -1109,8 +1295,10 @@ body { margin: 0; }
     app.innerHTML = v === 'dashboard' ? dashboardView()
       : v === 'workouts' ? listView()
       : v === 'exercises' ? exercisesView()
+      : v === 'library' ? libraryView(subHeader('My exercises'))
+      : v === 'plan' && state.plan ? planView()
       : detailView();
-    var current = v === 'detail' ? 'workouts' : v;
+    var current = v === 'detail' ? 'workouts' : v === 'library' || v === 'plan' ? 'exercises' : v;
     ['dashboard', 'workouts', 'exercises'].forEach(function (name) {
       var tab = document.getElementById('tab-' + name);
       if (name === current) tab.setAttribute('aria-current', 'page'); else tab.removeAttribute('aria-current');
@@ -1185,6 +1373,12 @@ body { margin: 0; }
     if (act === 'lib-save') return saveLibraryEdit();
     if (act === 'lib-del') { state.libConfirmDelete = t.dataset.id; state.libEdit = null; return render(); }
     if (act === 'lib-del-yes') return deleteLibrary(t.dataset.id);
+
+    // Gym plan
+    if (act === 'plan-reload') { state.planLoadError = false; state.planReady = false; render(); loadLibrary(); return loadPlan(); }
+    if (act === 'plan-view') { state.planView = t.dataset.v; return render(); }
+    if (act === 'plan-pick') { state[state.planView === 'day' ? 'planDay' : 'planGroup'] = t.dataset.n; return render(); }
+    if (act === 'plan-add') return togglePlanItem(t.dataset.key);
 
     if (!w) return;
 
@@ -1284,7 +1478,7 @@ body { margin: 0; }
   // pick up changes made on another device when it comes back.
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) flush();
-    else if (state.session && state.view !== 'detail') { loadWorkouts(); loadLibrary(); }
+    else if (state.session && state.view !== 'detail') { loadWorkouts(); loadLibrary(); loadPlan(); }
   });
   window.addEventListener('pagehide', function () { flush(); });
 
@@ -1312,12 +1506,18 @@ body { margin: 0; }
         render();
         loadWorkouts();
         loadLibrary();
+        loadPlan();
       } else if (!session) {
         state.workouts = [];
         state.editing = null;
         state.ready = false;
         state.library = [];
         state.libReady = false;
+        state.plan = null;
+        state.planReady = false;
+        state.planLoadError = false;
+        state.planAdded = {};
+        state.planBusy = {};
         resetDetailFlags();
         state.view = 'dashboard';
         render();
